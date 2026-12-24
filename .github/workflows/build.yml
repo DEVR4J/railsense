@@ -1,25 +1,30 @@
-name: RailSense data (from zip)
+name: RailSense (all tasks)
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'          # ingest train positions every 5 minutes
   workflow_dispatch:
     inputs:
       task:
         description: 'What to run'
         type: choice
         default: ingest
-        options: [ingest, osm, typecheck]
+        options: [osm, ingest, typecheck, deploy-page]
+  # Automatic polling is OFF to protect the free RailRadar quota (500 requests).
+  # To turn it on later, remove the # from the next 2 lines:
+  # schedule:
+  #   - cron: '*/15 * * * *'
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: railsense-${{ github.event.inputs.task || 'ingest' }}
   cancel-in-progress: false
 
 jobs:
-  run:
+  data:
+    if: ${{ github.event.inputs.task != 'deploy-page' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -27,7 +32,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Unzip the app
         run: |
@@ -56,3 +61,34 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           RAILRADAR_KEY: ${{ secrets.RAILRADAR_KEY }}
           TRAINS: ${{ vars.TRAINS }}
+
+  page-build:
+    if: ${{ github.event.inputs.task == 'deploy-page' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip and fill in settings
+        run: |
+          ZIP=$(find . -maxdepth 2 -name "*.zip" -not -path "./node_modules/*" | head -1)
+          if [ -z "$ZIP" ]; then echo "No .zip file found"; exit 1; fi
+          unzip -q "$ZIP" -d _app
+          PAGE=$(find _app -path "*/web/index.html" | head -1)
+          if [ -z "$PAGE" ]; then echo "web/index.html not found in the zip"; exit 1; fi
+          mkdir site && cp "$PAGE" site/index.html
+          sed -i "s|__SUPABASE_URL__|${{ secrets.SUPABASE_URL }}|; s|__SUPABASE_KEY__|${{ vars.SUPABASE_PUBLISHABLE_KEY }}|" site/index.html
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  page-deploy:
+    needs: page-build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
