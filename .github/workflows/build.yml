@@ -1,0 +1,58 @@
+name: RailSense data (from zip)
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'          # ingest train positions every 5 minutes
+  workflow_dispatch:
+    inputs:
+      task:
+        description: 'What to run'
+        type: choice
+        default: ingest
+        options: [ingest, osm, typecheck]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: railsense-${{ github.event.inputs.task || 'ingest' }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Unzip the app
+        run: |
+          ZIP=$(find . -maxdepth 2 -name "*.zip" -not -path "./node_modules/*" | head -1)
+          if [ -z "$ZIP" ]; then echo "No .zip file found in the repo"; exit 1; fi
+          echo "Using $ZIP"
+          unzip -q "$ZIP" -d _app
+          PKG=$(find _app -name package.json -not -path "*/node_modules/*" | head -1)
+          if [ -z "$PKG" ]; then echo "package.json not found inside the zip"; exit 1; fi
+          echo "APP_DIR=$(dirname "$PKG")" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install --no-audit --no-fund
+
+      - name: Type check
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run typecheck
+
+      - name: Run task
+        if: ${{ github.event.inputs.task != 'typecheck' }}
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run ${{ github.event.inputs.task || 'ingest' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          RAILRADAR_KEY: ${{ secrets.RAILRADAR_KEY }}
+          TRAINS: ${{ vars.TRAINS }}
